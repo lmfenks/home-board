@@ -230,7 +230,7 @@
 <script>
 (function () {
   // 変更を公開するたびに必ず書き換える。iPad 側はこれを見て新しい版に切り替わる（checkUpdate）
-  var BUILD = '2026-10-31.2';
+  var BUILD = '2026-12-14.1';
   var WD = ['日', '月', '火', '水', '木', '金', '土'];
   var DEFAULT_LOC = { name: '東京', lat: 35.6895, lon: 139.6917 };
   var NIGHT_FROM = 23, NIGHT_TO = 6; // この時間帯は画面を暗くする
@@ -265,9 +265,48 @@
   var holidays = load('holidays', {});
   var lastDay = '', lastMin = -1;
 
+  // ---- 時刻合わせ ----
+  // iPad 本体の時計はずれていくので、GitHub Pages の応答ヘッダー Date との差（clockOffset）を足して表示する。
+  // Date は秒単位なので、間隔をばらして何回か取り「この範囲のどこか」を重ねて絞り込む。
+  var clockOffset = load('clockOffset', 0);
+  function nowDate() { return new Date(Date.now() + clockOffset); }
+  function syncClock() {
+    var lo = -Infinity, hi = Infinity, n = 0;
+    function sample() {
+      var x = new XMLHttpRequest(), t0 = Date.now();
+      try { x.open('HEAD', location.pathname + '?clock=' + t0, true); } // 毎回違う URL にしてキャッシュの古い Date を避ける
+      catch (e) { return; } // ファイルを直接開いたときなど。取れないので補正しない
+      x.timeout = 10000;
+      x.onload = function () {
+        var t1 = Date.now(), d = Date.parse(x.getResponseHeader('Date') || '');
+        if (x.status === 200 && !isNaN(d) && t1 - t0 < 3000) {
+          // サーバーの時刻は t0〜t1 のどこかで d〜d+1秒 だった
+          var a = d - t1, b = d + 1000 - t0;
+          if (Math.max(lo, a) > Math.min(hi, b)) { lo = a; hi = b; } // 途中で本体の時計が飛んだら取り直し
+          else { lo = Math.max(lo, a); hi = Math.min(hi, b); }
+        }
+        next();
+      };
+      x.onerror = x.ontimeout = next;
+      try { x.send(); } catch (e) {}
+    }
+    function next() {
+      if (++n < 6) { setTimeout(sample, 300 + Math.random() * 700); return; }
+      if (hi === Infinity) return; // 1 回も取れなかったら前の値のまま
+      clockOffset = Math.round((lo + hi) / 2);
+      save('clockOffset', clockOffset);
+    }
+    sample();
+  }
+
   // ---- 時計 ----
+  // 秒の変わり目の直後に描くよう、毎回次の秒までの残りを計って待つ
+  function clockLoop() {
+    tick();
+    setTimeout(clockLoop, 1000 - (Date.now() + clockOffset) % 1000 + 20);
+  }
   function tick() {
-    var now = new Date();
+    var now = nowDate();
     var hm = boxDigits(pad(now.getHours()) + ':' + pad(now.getMinutes())), ss = boxDigits(pad(now.getSeconds()));
     $('time').innerHTML = hm + '<span id="sec">' + ss + '</span>';
     $('btime').innerHTML = hm + '<span id="bsec">' + ss + '</span>';
@@ -391,7 +430,7 @@
   function refreshSky() {
     var cat = skyTest && SKY[skyTest[1]] ? skyTest[1] : wxCat;
     if (!cat) return;
-    var t = new Date().getTime(), isDay = true, glow = false;
+    var t = nowDate().getTime(), isDay = true, glow = false;
     if (sunTimes) {
       var rise = sunTimes.rise.getTime(), set = sunTimes.set.getTime(), half = 30 * 60 * 1000;
       isDay = t >= rise && t < set;
@@ -528,8 +567,9 @@
       }
       $('hr').innerHTML = html;
       fitCalendar(); // 天気が入ると縦置きでは上の段が伸びるので測り直す
-      var t = new Date();
-      $('status').innerHTML = '天気 ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + ' 更新　v' + BUILD;
+      var t = nowDate();
+      $('status').innerHTML = '天気 ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + ' 更新　時計補正 ' +
+        (clockOffset >= 0 ? '+' : '') + (clockOffset / 1000).toFixed(1) + '秒　v' + BUILD;
     }, function () {
       $('status').innerHTML = '天気の取得に失敗（再試行します）';
     });
@@ -651,15 +691,16 @@
   // 向きを変えたら測り直す（回転直後はサイズが確定していないので少し待つ）
   window.addEventListener('resize', function () { setTimeout(fitCalendar, 300); }, false);
 
-  tick();
-  setInterval(tick, 1000);
+  clockLoop();
+  syncClock();
+  setInterval(syncClock, 10 * 60 * 1000);       // 10分ごとに時刻合わせ
   updateHolidays();
   updateWeather();
   setInterval(updateWeather, 30 * 60 * 1000);   // 30分ごと
   setInterval(updateHolidays, 24 * 60 * 60 * 1000);
   // 長時間つけっぱなしでも重くならないよう、毎日 4 時台に一度だけページを読み直す
   setInterval(function () {
-    var n = new Date();
+    var n = nowDate();
     if (n.getHours() === 4 && n.getMinutes() === 0) location.reload();
   }, 60 * 1000);
 
@@ -685,7 +726,7 @@
   setInterval(checkUpdate, 10 * 60 * 1000);
   // ホーム画面から開き直したとき（一時停止からの復帰）にも確認する
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) checkUpdate();
+    if (!document.hidden) { checkUpdate(); syncClock(); }
   }, false);
   window.addEventListener('pageshow', function (e) { if (e.persisted) checkUpdate(); }, false);
 })();
